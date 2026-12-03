@@ -1,0 +1,185 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Van Wyck Route Planner — BFS vs Dijkstra vs A*</title>
+<style>
+:root{--bg:#f6f8fa;--fg:#192637;--mut:#556575;--card:#fff;--bd:#d8dfe5;--map:#f8fafb}
+@media(prefers-color-scheme:dark){:root{--bg:#10161d;--fg:#e6edf3;--mut:#9aa7b4;--card:#18212b;--bd:#2c3945;--map:#0e141a}}
+*{box-sizing:border-box}body{margin:0;font:15px system-ui,sans-serif;background:var(--bg);color:var(--fg)}
+header{padding:12px 16px;border-bottom:1px solid var(--bd)}h1{font-size:18px;margin:0}
+header p{margin:4px 0 0;color:var(--mut);font-size:13px}
+main{display:flex;flex-wrap:wrap;gap:12px;padding:12px}
+#mapwrap{flex:1 1 560px;min-width:300px;position:relative}
+canvas{width:100%;height:68vh;min-height:360px;display:block;background:var(--map);border:1px solid var(--bd);border-radius:8px;touch-action:none;cursor:crosshair}
+#side{flex:0 1 340px;min-width:280px}
+.card{background:var(--card);border:1px solid var(--bd);border-radius:8px;padding:12px;margin-bottom:12px}
+label{display:block;font-size:12px;color:var(--mut);margin:6px 0 2px}
+select,input,button{font:inherit;padding:7px;width:100%;border:1px solid var(--bd);border-radius:6px;background:var(--card);color:var(--fg)}
+button{cursor:pointer}button:hover{border-color:#1767af}
+.row{display:flex;gap:8px}.row>*{flex:1}
+table{border-collapse:collapse;width:100%;font-size:13px}td,th{padding:5px 4px;border-bottom:1px solid var(--bd);text-align:left}
+.sw{display:inline-block;width:12px;height:12px;border-radius:3px;margin-right:5px;vertical-align:-1px}
+#status{font-size:13px;color:var(--mut);min-height:1.4em}
+small{color:var(--mut)}
+</style></head><body>
+<header><h1>Jamaica–Van Wyck Route Planner</h1>
+<p>Click the map to set <b>Start</b>, then <b>End</b>. Drag to pan, scroll or pinch to zoom. Historical speeds, not live traffic. Not for navigation.</p></header>
+<main>
+<div id="mapwrap"><canvas id="cv"></canvas></div>
+<div id="side">
+ <div class="card">
+  <label for="sc">Traffic scenario</label><select id="sc"></select>
+  <label for="inS">Start (type a street or intersection, or click the map)</label>
+  <input id="inS" list="places" placeholder="e.g. Jamaica Avenue &amp; Van Wyck Expressway" autocomplete="off">
+  <label for="inG">End</label>
+  <input id="inG" list="places" placeholder="e.g. Jewel Avenue" autocomplete="off">
+  <datalist id="places"></datalist>
+  <div id="where" style="margin-top:8px;font-size:13px"></div>
+  <div class="row" style="margin-top:8px"><button id="pickS">Set start</button><button id="pickG">Set end</button></div>
+  <div class="row" style="margin-top:8px"><button id="swap">Swap</button><button id="reset">Reset view</button></div>
+  <div id="status" style="margin-top:8px"></div>
+ </div>
+ <div class="card">
+  <table><thead><tr><th>Algorithm</th><th>Minutes</th><th>Miles</th><th>Edges</th><th>Visited</th><th>ms</th></tr></thead><tbody id="res"></tbody></table>
+  <p><small>BFS = fewest road segments (ignores speed). Dijkstra = lowest modeled travel time. A* = same, guided by straight-line distance. Dijkstra and A* should always match; the line for A* is dashed so both stay visible.</small></p>
+ </div>
+ <div class="card"><label for="dirAlg" style="margin-top:0">Directions for</label>
+  <select id="dirAlg"><option>Dijkstra</option><option>A*</option><option>BFS</option></select>
+  <ol id="dirs" style="padding-left:20px;margin:8px 0 0;font-size:13px"></ol></div>
+ <div class="card"><small>Streets come from OpenStreetMap, which has no house numbers here, so each point is described by its nearest cross streets rather than a street address. Edge time = length ÷ speed. Matched Van Wyck edges use DOT historical mean speeds; all other roads use OSM speed limits or assumed speeds, so local-road times are estimates. Link matching is approximate. Map © OpenStreetMap contributors (ODbL). Traffic: NYC DOT Traffic Speeds. Only roads connected to the main network are shown.</small></div>
+</div></main>
+<script>
+const D=/*DATA*/null;
+const MPH=0.44704,COL={BFS:'#c86b1e',Dijkstra:'#1767af','A*':'#23834e'};
+const N=D.nodes,E=D.edges,n=N.length;
+// ---- projection (equirectangular with cos(lat) correction) ----
+let minLon=1e9,maxLon=-1e9,minLat=1e9,maxLat=-1e9;
+for(const[a,b]of N){minLon=Math.min(minLon,a);maxLon=Math.max(maxLon,a);minLat=Math.min(minLat,b);maxLat=Math.max(maxLat,b)}
+const kx=Math.cos((minLat+maxLat)/2*Math.PI/180);
+const WX=(maxLon-minLon)*kx,WY=maxLat-minLat;
+const px=N.map(p=>(p[0]-minLon)*kx),py=N.map(p=>maxLat-p[1]);  // world coords (degrees-ish)
+// ---- graph (CSR-style adjacency) ----
+const adj=Array.from({length:n},()=>[]);
+E.forEach((e,i)=>adj[e[0]].push(i));
+function dist(a,b){const dx=(N[a][0]-N[b][0])*kx*111320,dy=(N[a][1]-N[b][1])*110574;return Math.hypot(dx,dy)}
+// ---- scenario weights ----
+const sel=document.getElementById('sc');
+D.scenarios.forEach((s,i)=>sel.add(new Option(s.name,i)));
+sel.value=Math.max(0,D.scenarios.findIndex(s=>/morning rush/i.test(s.name)));
+let W,maxMph;
+function buildWeights(){const sp=D.scenarios[+sel.value].speeds;maxMph=8;
+ W=new Float64Array(E.length);E.forEach((e,i)=>{const m=(e[4]&&sp[e[4]])?sp[e[4]]:e[3];maxMph=Math.max(maxMph,m);W[i]=e[2]/(m*MPH)})}
+// ---- binary heap ----
+class Heap{constructor(){this.k=[];this.v=[]}get size(){return this.k.length}
+ push(key,val){const k=this.k,v=this.v;let i=k.length;k.push(key);v.push(val);
+  while(i>0){const p=(i-1)>>1;if(k[p]<=key)break;k[i]=k[p];v[i]=v[p];i=p}k[i]=key;v[i]=val}
+ pop(){const k=this.k,v=this.v,rk=k[0],rv=v[0],lk=k.pop(),lv=v.pop(),L=k.length;
+  if(L){let i=0;for(;;){let c=2*i+1;if(c>=L)break;if(c+1<L&&k[c+1]<k[c])c++;if(k[c]>=lk)break;k[i]=k[c];v[i]=v[c];i=c}k[i]=lk;v[i]=lv}
+  return[rk,rv]}}
+// ---- algorithms (mirror src/route_demo.cpp) ----
+function route(mode,s,g){
+ const d=new Float64Array(n).fill(Infinity),prev=new Int32Array(n).fill(-1),pe=new Int32Array(n).fill(-1);let cnt=0;d[s]=0;
+ const h=u=>mode===2?dist(u,g)/(maxMph*MPH):0;
+ if(mode===0){const q=[s];let qi=0;
+  while(qi<q.length){const u=q[qi++];cnt++;if(u===g)break;
+   for(const i of adj[u]){const v=E[i][1];if(d[v]===Infinity){d[v]=d[u]+W[i];prev[v]=u;pe[v]=i;q.push(v)}}}}
+ else{const pq=new Heap();pq.push(h(s),s);
+  while(pq.size){const[f,u]=pq.pop();if(f>d[u]+h(u)+1e-8)continue;cnt++;if(u===g)break;
+   for(const i of adj[u]){const v=E[i][1],c=d[u]+W[i];if(c<d[v]){d[v]=c;prev[v]=u;pe[v]=i;pq.push(c+h(v),v)}}}}
+ if(d[g]===Infinity)return null;
+ const path=[],pedges=[];let m=0;for(let u=g;u!==-1;u=prev[u]){path.push(u);if(pe[u]>=0){m+=E[pe[u]][2];pedges.push(pe[u])}}
+ path.reverse();pedges.reverse();
+ // BFS time must be recomputed along its path (its d[] is also weighted sum along the BFS tree, same thing)
+ return{path,edges:pedges,sec:d[g],meters:m,visited:cnt}}
+// ---- canvas / view ----
+const cv=document.getElementById('cv'),ctx=cv.getContext('2d');
+let scale=1,ox=0,oy=0,dpr=1;
+function fit(){dpr=devicePixelRatio||1;const r=cv.getBoundingClientRect();cv.width=r.width*dpr;cv.height=r.height*dpr;
+ scale=Math.min(cv.width/WX,cv.height/WY)*0.95;ox=(cv.width-WX*scale)/2;oy=(cv.height-WY*scale)/2;draw()}
+const sx=x=>ox+x*scale,sy=y=>oy+y*scale;
+let start=D.start,goal=D.goal,results={},pick='S';
+function draw(){
+ const cs=getComputedStyle(document.documentElement);ctx.clearRect(0,0,cv.width,cv.height);
+ const dark=matchMedia('(prefers-color-scheme:dark)').matches;
+ ctx.lineCap='round';
+ // roads: draw each pair once
+ ctx.strokeStyle=dark?'#2a3642':'#dbe1e6';ctx.lineWidth=Math.max(.6,.6*dpr);ctx.beginPath();
+ for(const e of E){if(e[4]||e[0]>e[1])continue;ctx.moveTo(sx(px[e[0]]),sy(py[e[0]]));ctx.lineTo(sx(px[e[1]]),sy(py[e[1]]))}ctx.stroke();
+ // Van Wyck matched edges (carry measured speeds)
+ ctx.strokeStyle=dark?'#6b7f93':'#8fa1b3';ctx.lineWidth=2.2*dpr;ctx.beginPath();
+ for(const e of E){if(!e[4])continue;ctx.moveTo(sx(px[e[0]]),sy(py[e[0]]));ctx.lineTo(sx(px[e[1]]),sy(py[e[1]]))}ctx.stroke();
+ // routes
+ for(const[name,wd,dash]of[['BFS',6,[]],['Dijkstra',5,[]],['A*',2.6,[8,6]]]){
+  const r=results[name];if(!r||!document.getElementById('t'+name).checked)continue;
+  ctx.strokeStyle=COL[name];ctx.lineWidth=wd*dpr;ctx.setLineDash(dash.map(x=>x*dpr));ctx.beginPath();
+  r.path.forEach((u,i)=>i?ctx.lineTo(sx(px[u]),sy(py[u])):ctx.moveTo(sx(px[u]),sy(py[u])));ctx.stroke();ctx.setLineDash([])}
+ marker(start,'#23834e','S');marker(goal,'#c0392b','E')}
+function marker(u,c,t){if(u==null)return;const x=sx(px[u]),y=sy(py[u]),r=10*dpr;
+ ctx.fillStyle=c;ctx.strokeStyle='#fff';ctx.lineWidth=2*dpr;ctx.beginPath();ctx.arc(x,y,r,0,7);ctx.fill();ctx.stroke();
+ ctx.fillStyle='#fff';ctx.font=`bold ${12*dpr}px system-ui`;ctx.textAlign='center';ctx.textBaseline='middle';ctx.fillText(t,x,y+.5*dpr)}
+// ---- nearest node (grid-free linear scan is fine for ~17k nodes) ----
+function nearest(wx,wy){let b=-1,bd=1e18;for(let i=0;i<n;i++){const d=(px[i]-wx)**2+(py[i]-wy)**2;if(d<bd){bd=d;b=i}}return b}
+function solve(){
+ const st=document.getElementById('status');results={};
+ if(start==null||goal==null||start===goal){st.textContent='Set a start and an end point.';where();render();directions();draw();return}
+ buildWeights();
+ [['BFS',0],['Dijkstra',1],['A*',2]].forEach(([nm,m])=>{
+  const r=route(m,start,goal);if(!r)return;
+  const t0=performance.now();for(let i=0;i<5;i++)route(m,start,goal);r.ms=(performance.now()-t0)/5;results[nm]=r});
+ const ok=results.Dijkstra&&results['A*']&&Math.abs(results.Dijkstra.sec-results['A*'].sec)<1e-6;
+ st.textContent=ok?'Dijkstra and A* agree ✔':'Check failed: Dijkstra and A* differ.';
+ where();render();directions();draw()}
+const place=i=>D.labels[i]||'';
+function where(){document.getElementById('where').innerHTML=
+ `<b style="color:#23834e">Start:</b> ${esc(place(start))}<br><b style="color:#c0392b">End:</b> ${esc(place(goal))}`;
+ inS.value=place(start);inG.value=place(goal)}
+const esc=s=>String(s).replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
+const inS=document.getElementById('inS'),inG=document.getElementById('inG'),dl=document.getElementById('places');
+D.places.forEach(([l])=>dl.appendChild(new Option(l)));
+const byLabel=new Map(D.places.map(([l,i])=>[l.toLowerCase(),i]));
+function typed(el,setter){el.onchange=()=>{const i=byLabel.get(el.value.trim().toLowerCase());
+ if(i==null){el.style.borderColor='#c0392b';el.title='Pick one of the suggested intersections';return}
+ el.style.borderColor='';setter(i);solve()}}
+typed(inS,i=>start=i);typed(inG,i=>goal=i);
+function directions(){const ol=document.getElementById('dirs'),r=results[document.getElementById('dirAlg').value];ol.innerHTML='';
+ if(!r)return;const segs=[];
+ for(const i of r.edges){const e=E[i],nm=e[5]>=0?D.streets[e[5]]:'Ramp / unnamed road',last=segs[segs.length-1];
+  if(last&&last.nm===nm){last.m+=e[2];last.s+=W[i]}else segs.push({nm,m:e[2],s:W[i]})}
+ for(const s of segs){const dist=s.m<305?`${Math.round(s.m*3.281/10)*10} ft`:`${(s.m/1609.344).toFixed(2)} mi`;
+  ol.insertAdjacentHTML('beforeend',`<li>${esc(s.nm)} <small>— ${dist}, ${(s.s/60).toFixed(1)} min</small></li>`)}}
+document.getElementById('dirAlg').onchange=directions;
+function render(){const tb=document.getElementById('res');tb.innerHTML='';
+ for(const nm of['BFS','Dijkstra','A*']){const r=results[nm],tr=tb.insertRow();
+  tr.innerHTML=`<td><input type="checkbox" id="t${nm}" checked style="width:auto;margin-right:4px"><span class="sw" style="background:${COL[nm]}"></span>${nm}</td>`+
+  (r?`<td>${(r.sec/60).toFixed(2)}</td><td>${(r.meters/1609.344).toFixed(2)}</td><td>${r.path.length-1}</td><td>${r.visited}</td><td>${r.ms.toFixed(2)}</td>`:'<td colspan=5>—</td>');
+  tr.querySelector('input').onchange=draw}}
+// ---- interaction ----
+function world(ev){const r=cv.getBoundingClientRect();return[((ev.clientX-r.left)*dpr-ox)/scale,((ev.clientY-r.top)*dpr-oy)/scale]}
+const ptrs=new Map();let drag=null,moved=0,pinch=0;
+cv.addEventListener('pointerdown',e=>{cv.setPointerCapture(e.pointerId);ptrs.set(e.pointerId,e);moved=0;
+ drag={x:e.clientX,y:e.clientY};pinch=ptrs.size===2?[...ptrs.values()].reduce((a,b)=>Math.hypot(a.clientX-b.clientX,a.clientY-b.clientY)):0});
+cv.addEventListener('pointermove',e=>{if(!ptrs.has(e.pointerId))return;ptrs.set(e.pointerId,e);
+ if(ptrs.size===2){const[a,b]=[...ptrs.values()],d=Math.hypot(a.clientX-b.clientX,a.clientY-b.clientY);
+  if(pinch){zoomAt((a.clientX+b.clientX)/2,(a.clientY+b.clientY)/2,d/pinch)}pinch=d;moved=99;return}
+ const dx=e.clientX-drag.x,dy=e.clientY-drag.y;moved+=Math.abs(dx)+Math.abs(dy);
+ if(moved>6){ox+=dx*dpr;oy+=dy*dpr;draw()}drag={x:e.clientX,y:e.clientY}});
+cv.addEventListener('pointerup',e=>{ptrs.delete(e.pointerId);
+ if(moved<=6&&ptrs.size===0){const[wx,wy]=world(e),u=nearest(wx,wy);
+  if(pick==='S'){start=u;pick='G'}else{goal=u;pick='S'}syncButtons();solve()}});
+cv.addEventListener('pointercancel',e=>ptrs.delete(e.pointerId));
+function zoomAt(cx,cy,f){const r=cv.getBoundingClientRect(),x=(cx-r.left)*dpr,y=(cy-r.top)*dpr;
+ ox=x-(x-ox)*f;oy=y-(y-oy)*f;scale*=f;draw()}
+cv.addEventListener('wheel',e=>{e.preventDefault();zoomAt(e.clientX,e.clientY,e.deltaY<0?1.2:1/1.2)},{passive:false});
+function syncButtons(){document.getElementById('pickS').style.borderColor=pick==='S'?'#23834e':'';document.getElementById('pickG').style.borderColor=pick==='G'?'#c0392b':''}
+document.getElementById('pickS').onclick=()=>{pick='S';syncButtons()};
+document.getElementById('pickG').onclick=()=>{pick='G';syncButtons()};
+document.getElementById('swap').onclick=()=>{[start,goal]=[goal,start];solve()};
+document.getElementById('reset').onclick=fit;
+sel.onchange=solve;addEventListener('resize',fit);
+// Optional preload from the URL, e.g. Route_Planner.html#s=40.7024,-73.8159&g=40.7279,-73.8326&sc=7
+(function(){const h=new URLSearchParams(location.hash.slice(1));
+ const pt=k=>{const m=(h.get(k)||'').split(',').map(Number);return m.length===2&&m.every(isFinite)?nearest((m[1]-minLon)*kx,maxLat-m[0]):null};
+ const a=pt('s'),b=pt('g');if(a!=null)start=a;if(b!=null)goal=b;
+ const sc=parseInt(h.get('sc'));if(sc>=1&&sc<=D.scenarios.length)sel.value=sc-1})();
+syncButtons();render();fit();solve();
+</script></body></html>

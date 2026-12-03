@@ -1,0 +1,41 @@
+OSM graph / historical DOT speed model / local roads estimated
+Graph: 18566 nodes, 29158 directed edges
+Approximate matched edges 4616259: 131
+Approximate matched edges 4616272: 42
+Approximate matched edges 4616298: 106
+
+00:00-05:59; northbound speed 38.4879 mph
+BFS: 4.32 min; 150 edges; 15026 processed; 177.36 us
+Dijkstra: 4.23 min; 154 edges; 9489 processed; 816.13 us
+A*: 4.23 min; 154 edges; 3010 processed; 379.31 us
+Weighted route agreement/check: PASS
+
+06:00-11:59; northbound speed 25.26 mph
+BFS: 5.28 min; 150 edges; 15026 processed; 212.95 us
+Dijkstra: 4.89 min; 198 edges; 11186 processed; 1074.07 us
+A*: 4.89 min; 198 edges; 4787 processed; 741.93 us
+Weighted route agreement/check: PASS
+
+12:00-17:59; northbound speed 21.26 mph
+BFS: 5.81 min; 150 edges; 15026 processed; 224.31 us
+Dijkstra: 5.11 min; 198 edges; 11841 processed; 1140.85 us
+A*: 5.11 min; 198 edges; 5406 processed; 899.55 us
+Weighted route agreement/check: PASS
+
+18:00-23:59; northbound speed 28.03 mph
+BFS: 5.01 min; 150 edges; 15026 processed; 242.19 us
+Dijkstra: 4.77 min; 198 edges; 10975 processed; 982.76 us
+A*: 4.77 min; 198 edges; 4499 processed; 667.61 us
+Weighted route agreement/check: PASS
+
+2025-12-01T00:03:10.000; northbound speed 40.38 mph
+BFS: 4.23 min; 150 edges; 15026 processed; 174.18 us
+Dijkstra: 4.14 min; 154 edges; 9270 processed; 833.28 us
+A*: 4.14 min; 154 edges; 2820 processed; 387.82 us
+Weighted route agreement/check: PASS
+
+2025-12-01T07:58:11.000; northbound speed 6.21 mph
+BFS: 13.88 min; 150 edges; 15026 processed; 187.89 us
+Dijkstra: 5.94 min; 213 edges; 14262 processed; 1578.25 us
+A*: 5.94 min; 213 edges; 7884 processed; 1462.84 us
+Weighted route agreement/check: PASS

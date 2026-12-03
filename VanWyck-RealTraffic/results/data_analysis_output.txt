@@ -1,0 +1,13 @@
+NYC DOT VAN WYCK - HISTORICAL TRAFFIC DATA
+Rows read: 295139
+Accepted unique positive readings: 263476
+Invalid / unrelated rows: 31663
+Repeated link/timestamp: 0
+Date range of accepted records: 2025-12-01T00:03:10.000 to 2026-11-27T06:37:12.000
+Load, filter and aggregate elapsed seconds: 0.334
+Southbound: Jewel Ave to Jamaica Ave (4616259): 89694 readings, mean 10.510 mph, 1092.419 seconds
+Southbound: Jamaica Ave to Rockaway Blvd (4616272): 92166 readings, mean 10.618 mph, 811.440 seconds
+Northbound: Jamaica Ave to Jewel Ave (4616298): 81616 readings, mean 28.269 mph, 428.741 seconds
+Saved VanWyck_Route_Weights.csv (historical means, not live traffic).
+Map each directed DOT link to the correct OSM path before using these weights.
+This module does not implement or test BFS, Dijkstra or A*.
